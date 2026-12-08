@@ -31,6 +31,7 @@ dataclasses-json = "^0.6.7"
 pydantic-settings = "^2.16.4"
 structlog = "^26.1.0"
 psycopg = {extras = ["binary"], version = "^3.3.10"}
+pytest = "^9.2.0"
 
 
 [tool.poetry.group.dev.dependencies]
