@@ -5,7 +5,8 @@ import datetime
 import os
 import re
 
-from typing import Optional
+from typing import Any, Optional
+from urllib.parse import urljoin
 
 # download from any network now
 import gallery_dl
@@ -19,9 +20,6 @@ from dataclasses_json import dataclass_json
 
 # parse datetime
 from dateutil.parser import parse
-
-# twitter api class
-from gallery_dl.extractor.twitter import TwitterAPI
 
 # link dictionary
 from yaminui.api import LINKS
@@ -42,7 +40,7 @@ from yaminui.extra.helpers import get_file_size, make_request
 from yaminui.extra.settings import bot_settings
 
 # get logger
-log = structlog.get_logger(__name__)
+log: structlog.BoundLogger = structlog.get_logger(__name__)
 
 # twitter quality
 QUALITY = ("orig", "large", "medium", "small")
@@ -50,8 +48,8 @@ QUALITY = ("orig", "large", "medium", "small")
 # twitter dictionary
 TWI = LINKS["twitter"]
 
-# tweet URL
-TWEET_URL = "https://twitter.com/web/status"
+# max video size in bytes (~50 MiB)
+MAX_VIDEO_BITRATE_BYTES = 50 << 20
 
 
 @dataclass_json
@@ -112,10 +110,10 @@ class User:
     displayname: Optional[str] = None
 
     @property
-    def url(self):
+    def url(self) -> str:
         return f"https://twitter.com/{self.username}"
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.url
 
 
@@ -127,7 +125,7 @@ class Tweet:
     rawContent: str
     renderedContent: str
     id: int
-    user: User
+    user: Optional[User]
     replyCount: int
     retweetCount: int
     likeCount: int
@@ -138,32 +136,210 @@ class Tweet:
     media: Optional[list[Photo | Video | Gif]] = None
     quotedTweet: Optional["Tweet"] = None
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.url
 
-    def to_dict(self):
+    def to_dict(self) -> dict[str, Any]:
         data = dataclass_json.config().encoder(self)
         data["_type"] = "tweet"
         return data
 
 
-# set config
-gallery_dl.config.set(("extractor", "twitter"), "browser", "firefox:linux")
-gallery_dl.config.set(("extractor", "twitter"), "csrf", "cookies")
-gallery_dl.config.set(
-    ("extractor", "twitter", "cookies"),
-    "auth_token",
-    bot_settings.tw_token,
-)
-gallery_dl.config.set(
-    ("extractor", "twitter", "cookies"),
-    "ct0",
-    bot_settings.tw_cookie,
-)
+def _parse_json_payload(raw_content: bytes, source: str) -> Optional[dict[str, Any]]:
+    """Safely decodes a JSON response payload."""
+    try:
+        parsed = orjson.loads(raw_content)
+    except orjson.JSONDecodeError:
+        log.warning("Failed to decode JSON response", source=source, raw=raw_content)
+        return None
+
+    if not isinstance(parsed, dict) or not parsed:
+        log.warning("Empty or non-object JSON payload", source=source)
+        return None
+
+    return parsed
+
+
+def _parse_timestamp(value: Any) -> datetime.datetime:
+    """Parses ISO/Twitter date strings or Unix timestamps into a datetime."""
+    if isinstance(value, (int, float)):
+        return datetime.datetime.fromtimestamp(value)
+    if isinstance(value, datetime.datetime):
+        return value
+    return parse(str(value))
+
+
+def _build_media_list(media_items: list[dict[str, Any]]) -> list[Photo | Video | Gif]:
+    """Builds typed media objects without mutating input dictionaries."""
+    media: list[Photo | Video | Gif] = []
+    for item in media_items:
+        kind = item.get("kind") or item.get("type")
+        if kind in ("Photo", "photo"):
+            media.append(
+                Photo(
+                    previewUrl=item.get("previewUrl") or item["media_url_https"],
+                    fullUrl=item.get("fullUrl") or item["media_url_https"],
+                    altText=item.get("altText", ""),
+                )
+            )
+        elif kind in ("Video", "Gif", "video", "animated_gif"):
+            video_info = item.get("video_info") or {}
+            raw_variants = item.get("variants") or video_info.get("variants") or []
+            variants = [
+                VideoVariant(
+                    url=v["url"],
+                    contentType=v.get("contentType") or v.get("content_type"),
+                    bitrate=v.get("bitrate"),
+                )
+                for v in raw_variants
+            ]
+            duration_sec = item.get("duration")
+            if duration_sec is None and "duration_millis" in video_info:
+                duration_sec = (video_info.get("duration_millis") or 0) / 1000
+
+            thumb = item.get("thumbnailUrl") or item.get("media_url_https", "")
+            if kind in ("Gif", "animated_gif"):
+                media.append(
+                    Gif(
+                        thumbnailUrl=thumb,
+                        variants=variants,
+                        altText=item.get("altText", ""),
+                    )
+                )
+            else:
+                media.append(
+                    Video(
+                        thumbnailUrl=thumb,
+                        variants=variants,
+                        duration=duration_sec,
+                        views=item.get("views"),
+                        altText=item.get("altText", ""),
+                    )
+                )
+    return media
+
+
+def _build_links(raw_links: Optional[list[dict[str, Any]]]) -> Optional[list[TextLink]]:
+    """Normalizes link entities from API payloads."""
+    if not raw_links:
+        return None
+    normalized: list[TextLink] = []
+    for link in raw_links:
+        indices = link.get("indices") or (0, 0)
+        normalized.append(
+            TextLink(
+                text=link.get("text") or link.get("display_url"),
+                url=link.get("url") or link.get("expanded_url", ""),
+                tcourl=link.get("tcourl") or link.get("url"),
+                indices=(int(indices[0]), int(indices[1])),
+            )
+        )
+    return normalized or None
+
+
+def _build_tweet_from_bot_payload(payload: dict[str, Any]) -> Optional[Tweet]:
+    """Constructs a Tweet from the JSON payload returned by api.py's /get_tweet."""
+    media_info = payload.get("media")
+    if not media_info:
+        log.warning("Bot API response contained no media.")
+        return None
+
+    user_info = payload.get("user")
+    user = (
+        User(
+            username=user_info["username"],
+            id=int(user_info["id"]),
+            displayname=user_info.get("displayname"),
+        )
+        if user_info
+        else None
+    )
+
+    quote: Optional[Tweet] = None
+    if quote_info := payload.get("quotedTweet"):
+        q_user_info = quote_info.get("user")
+        q_user = (
+            User(
+                username=q_user_info["username"],
+                id=int(q_user_info["id"]),
+                displayname=q_user_info.get("displayname"),
+            )
+            if q_user_info
+            else None
+        )
+        quote = Tweet(
+            url=quote_info["url"],
+            date=_parse_timestamp(quote_info["date"]),
+            rawContent=quote_info["rawContent"],
+            renderedContent=quote_info.get("renderedContent", quote_info["rawContent"]),
+            id=int(quote_info["id"]),
+            user=q_user,
+            replyCount=int(quote_info.get("replyCount", 0)),
+            retweetCount=int(quote_info.get("retweetCount", 0)),
+            likeCount=int(quote_info.get("likeCount", 0)),
+            quoteCount=int(quote_info.get("quoteCount", 0)),
+            conversationId=int(quote_info.get("conversationId", quote_info["id"])),
+            lang=quote_info.get("lang", "und"),
+            links=_build_links(quote_info.get("links")),
+        )
+
+    return Tweet(
+        url=payload["url"],
+        date=_parse_timestamp(payload["date"]),
+        rawContent=payload["rawContent"],
+        renderedContent=payload.get("renderedContent", payload["rawContent"]),
+        id=int(payload["id"]),
+        user=user,
+        replyCount=int(payload.get("replyCount", 0)),
+        retweetCount=int(payload.get("retweetCount", 0)),
+        likeCount=int(payload.get("likeCount", 0)),
+        quoteCount=int(payload.get("quoteCount", 0)),
+        conversationId=int(payload.get("conversationId", payload["id"])),
+        lang=payload.get("lang", "und"),
+        links=_build_links(payload.get("links")),
+        media=_build_media_list(media_info),
+        quotedTweet=quote,
+    )
+
+
+async def get_from_secret_api(tweet_id: int) -> Optional[Tweet]:
+    """Requests tweet data from the bot service exposing api.py's /get_tweet endpoint."""
+    base_url = (bot_settings.secret_api_url or "").strip()
+    if not base_url or not bot_settings.secret_api_key:
+        return None
+
+    endpoint = (
+        base_url
+        if base_url.rstrip("/").endswith("/get_tweet")
+        else urljoin(f"{base_url.rstrip('/')}/", "get_tweet")
+    )
+
+    response = await make_request(
+        url=endpoint,
+        method="POST",
+        params={
+            "api_key": bot_settings.secret_api_key,
+            "tweet_id": tweet_id,
+        },
+        timeout=60,
+    )
+    if not response or response.is_error:
+        return None
+
+    tweet_info = _parse_json_payload(response.content, source="bot_get_tweet")
+    if not tweet_info:
+        return None
+
+    if tweet_info.get("status") == "failed":
+        log.warning("Bot /get_tweet rejected request", info=tweet_info.get("info"))
+        return None
+
+    return _build_tweet_from_bot_payload(tweet_info)
 
 
 async def get_from_twimg_api(tweet_id: int) -> Optional[Tweet]:
-    if response := await make_request(
+    """Fetches tweet data from Twitter's syndication endpoint."""
+    response = await make_request(
         url="https://cdn.syndication.twimg.com/tweet-result",
         method="GET",
         headers={
@@ -177,318 +353,384 @@ async def get_from_twimg_api(tweet_id: int) -> Optional[Tweet]:
             "lang": "en",
             "token": "ghostery",
         },
-    ):
-        # check response
-        if response.is_error:
-            return
-        log.debug("Request to API succeeded.")
-        try:
-            tweet_info = orjson.loads(response.content)
-        except orjson.JSONDecodeError:
-            log.warning("Couldn't decode json response: %r.", response.content)
-            return
-        log.debug("JSON: %r.", tweet_info)
-        if tomb := tweet_info.get("tombstone"):
-            error = tomb["text"]["text"]
-            if error.startswith("Age-restricted"):
-                log.warning("Age-restricted content.")
-            else:
-                log.warning("Dead tweet.")
-            return
-        if not (user := tweet_info.get("user")):
-            log.warning("Scraping failed.")
-            return
-        if not (media_info := tweet_info.get("mediaDetails")):
-            log.warning("No media tweet.")
-            return
-        quote_info = None
-        if quote := tweet_info.get("quoted_tweet", None):
-            quote_info = Tweet(
-                url=TWI["link"].format(
-                    id=quote["id_str"],
-                    author=quote["user"]["screen_name"],
-                ),
-                date=parse(quote["created_at"]),
-                rawContent=quote["text"],
-                renderedContent=quote["text"],
-                id=quote["id_str"],
-                user=None,
-                replyCount=0,
-                retweetCount=0,
-                likeCount=0,
-                quoteCount=0,
-                conversationId=quote["id_str"],
-                lang=quote["lang"],
-            )
-        return Tweet(
+    )
+    if not response or response.is_error:
+        return None
+
+    tweet_info = _parse_json_payload(response.content, source="twimg_syndication")
+    if not tweet_info:
+        return None
+
+    if tomb := tweet_info.get("tombstone"):
+        error_text = tomb.get("text", {}).get("text", "")
+        if error_text.startswith("Age-restricted"):
+            log.warning("Age-restricted content.", tweet_id=tweet_id)
+        else:
+            log.warning("Dead tweet.", tweet_id=tweet_id)
+        return None
+
+    user_data = tweet_info.get("user")
+    if not user_data:
+        log.warning("Scraping failed: missing user.", tweet_id=tweet_id)
+        return None
+
+    media_info = tweet_info.get("mediaDetails")
+    if not media_info:
+        log.warning("No media tweet.", tweet_id=tweet_id)
+        return None
+
+    quote_info: Optional[Tweet] = None
+    if quote := tweet_info.get("quoted_tweet"):
+        q_user = quote.get("user") or {}
+        quote_info = Tweet(
             url=TWI["link"].format(
-                id=tweet_info["id_str"],
-                author=user["screen_name"],
+                id=quote["id_str"],
+                author=q_user.get("screen_name", ""),
             ),
-            date=parse(tweet_info["created_at"]),
-            rawContent=tweet_info["text"],
-            renderedContent=tweet_info["text"],
-            id=tweet_info["id_str"],
-            user=User(
-                username=user["screen_name"],
-                id=user["id_str"],
-                displayname=user["name"],
+            date=_parse_timestamp(quote["created_at"]),
+            rawContent=quote["text"],
+            renderedContent=quote["text"],
+            id=int(quote["id_str"]),
+            user=(
+                User(
+                    username=q_user["screen_name"],
+                    id=int(q_user["id_str"]),
+                    displayname=q_user.get("name"),
+                )
+                if q_user.get("screen_name")
+                else None
             ),
             replyCount=0,
             retweetCount=0,
             likeCount=0,
             quoteCount=0,
-            conversationId=tweet_info["id_str"],
-            lang=tweet_info["lang"],
-            links=[
-                TextLink(
-                    text=url["display_url"],
-                    url=url["expanded_url"],
-                    tcourl=url["url"],
-                    indices=url["indices"],
-                )
-                for url in (
-                    tweet_info.get("entities", {}).get("urls")
-                    or tweet_info.get("entities", {}).get("media")
-                    or []
-                )
-            ]
-            or None,
-            quotedTweet=quote_info,
-            media=(
-                [
-                    (
-                        Photo(
-                            previewUrl=medium["media_url_https"],
-                            fullUrl=medium["media_url_https"],
-                        )
-                        if medium["type"] == "photo"
-                        else Video(
-                            thumbnailUrl=medium["media_url_https"],
-                            variants=[
-                                VideoVariant(
-                                    url=variant["url"],
-                                    contentType=variant["content_type"],
-                                    bitrate=variant.get("bitrate"),
-                                )
-                                for variant in medium["video_info"]["variants"]
-                            ],
-                            duration=(medium["video_info"].get("duration_millis") or 0)
-                            / 1000,
-                        )
-                    )
-                    for medium in media_info
-                ]
-                if media_info
-                else None
-            ),
+            conversationId=int(quote["id_str"]),
+            lang=quote.get("lang", "und"),
         )
 
+    raw_entities = (
+        tweet_info.get("entities", {}).get("urls")
+        or tweet_info.get("entities", {}).get("media")
+        or []
+    )
 
-async def get_info_from_twitter_graphql(tweet_id: int) -> Optional[dict]:
+    return Tweet(
+        url=TWI["link"].format(
+            id=tweet_info["id_str"],
+            author=user_data["screen_name"],
+        ),
+        date=_parse_timestamp(tweet_info["created_at"]),
+        rawContent=tweet_info["text"],
+        renderedContent=tweet_info["text"],
+        id=int(tweet_info["id_str"]),
+        user=User(
+            username=user_data["screen_name"],
+            id=int(user_data["id_str"]),
+            displayname=user_data.get("name"),
+        ),
+        replyCount=0,
+        retweetCount=0,
+        likeCount=0,
+        quoteCount=0,
+        conversationId=int(tweet_info["id_str"]),
+        lang=tweet_info.get("lang", "und"),
+        links=_build_links(raw_entities),
+        quotedTweet=quote_info,
+        media=_build_media_list(media_info),
+    )
+
+
+def configure_gallery_dl_twitter(
+    tw_token: Optional[str], tw_cookie: Optional[str]
+) -> None:
+    """Applies gallery_dl configuration for Twitter/X before creating extractors."""
+    gallery_dl.config.set(("extractor", "twitter"), "browser", "firefox:linux")
+    gallery_dl.config.set(("extractor", "twitter"), "csrf", "cookies")
+
+    cookies: dict[str, str] = {}
+    if tw_token:
+        cookies["auth_token"] = tw_token
+    if tw_cookie:
+        cookies["ct0"] = tw_cookie
+
+    if cookies:
+        gallery_dl.config.set(("extractor", "twitter"), "cookies", cookies)
+
+
+configure_gallery_dl_twitter(bot_settings.tw_token, bot_settings.tw_cookie)
+
+
+def _apply_twitter_cookies(
+    extractor, tw_token: Optional[str], tw_cookie: Optional[str]
+) -> None:
+    """Ensures auth_token and ct0 are present in extractor.cookies for cookies_domain."""
+    domain = getattr(extractor, "cookies_domain", ".x.com") or ".x.com"
+    jar = extractor.cookies
+
+    cookie_pairs = {
+        "auth_token": tw_token,
+        "ct0": tw_cookie,
+    }
+    for name, value in cookie_pairs.items():
+        if value:
+            jar.set(name, value, domain=domain, path="/")
+
+
+async def get_info_from_twitter_graphql(tweet_id: int) -> Optional[list[dict[str, Any]]]:
+    """Extracts raw tweet items using gallery_dl's properly initialized extractor."""
+    url = f"https://x.com/i/web/status/{tweet_id}"
     try:
-        data_job = gallery_dl.job.DataJob(
-            f"https://twitter.com/web/status/{tweet_id}",
-            file=os.devnull,
-        )
-        data_job.extractor.api = TwitterAPI(data_job.extractor)
-        if data := data_job.extractor.tweets():
-            return data
-        log.warning("Twitter GraphQL: No data.")
+        data_job = gallery_dl.job.DataJob(url, file=os.devnull)
+        extractor = data_job.extractor
+        if extractor is None:
+            log.warning("Twitter GraphQL: No extractor found for URL.", tweet_id=tweet_id)
+            return None
+
+        # Initializes cookies, cookies_domain, session, and API client cleanly
+        extractor.initialize()
+
+        items = list(extractor.tweets())
+        if items:
+            return items
+
+        log.warning("Twitter GraphQL: No data returned.", tweet_id=tweet_id)
     except gallery_dl.exception.StopExtraction:
-        log.warning("Twitter GraphQL: Invalid data.")
+        log.warning("Twitter GraphQL: Extraction stopped.", tweet_id=tweet_id)
     except Exception as ex:
-        log.warning("Twitter GraphQL: Excection occured: %s.", ex.args)
-    return
+        log.warning(
+            "Twitter GraphQL: Exception occurred.",
+            tweet_id=tweet_id,
+            error=str(ex),
+        )
+    return None
+
+
+def _extract_graphql_user(
+    user_result: Optional[dict[str, Any]], fallback_id: Any = 0
+) -> Optional[User]:
+    """Extracts a User from a GraphQL user_results.result object."""
+    if not isinstance(user_result, dict):
+        return None
+
+    user_core = user_result.get("core") or {}
+    user_legacy = user_result.get("legacy") or {}
+
+    username = user_core.get("screen_name") or user_legacy.get("screen_name")
+    if not username:
+        return None
+
+    raw_id = user_result.get("rest_id") or fallback_id or 0
+    displayname = user_core.get("name") or user_legacy.get("name")
+
+    return User(
+        username=username,
+        id=int(raw_id),
+        displayname=displayname,
+    )
+
+
+def _select_graphql_tweet(api_data: list[Any], tweet_id: int) -> Optional[dict[str, Any]]:
+    """Selects the primary tweet dictionary matching tweet_id from GraphQL output."""
+    target_id = str(tweet_id)
+    dict_items = [item for item in api_data if isinstance(item, dict)]
+    if not dict_items:
+        return None
+
+    for item in dict_items:
+        rest_id = str(
+            item.get("rest_id") or (item.get("legacy") or {}).get("id_str") or ""
+        )
+        if rest_id == target_id and item.get("legacy"):
+            return item
+
+    for item in dict_items:
+        if item.get("legacy"):
+            return item
+
+    return dict_items[0]
 
 
 async def get_from_twitter_api(tweet_id: int) -> Optional[Tweet]:
-    """Gets tweet info from official twitter api by tweet id
+    """Gets tweet info via gallery_dl's Twitter GraphQL extractor."""
+    api_data = await get_info_from_twitter_graphql(tweet_id)
+    if not api_data:
+        return None
 
-    Args:
-        tweet_id (int): tweet id
+    data = _select_graphql_tweet(api_data, tweet_id)
+    if not data:
+        log.warning("Scraping failed: unexpected GraphQL payload.", tweet_id=tweet_id)
+        return None
 
-    Returns:
-        Optional[Tweet]: tweet dictionary
-    """
-    if api_data := await get_info_from_twitter_graphql(tweet_id):
-        data = api_data[0]
-        if not (tweet_info := data.get("legacy", None)):
-            log.warning("Scraping failed.")
-            return
-        if not (
-            tweet_info.get("extended_entities", {}).get("media")
-            or tweet_info.get("entities", {}).get("media")
-        ):
-            log.warning("No media.")
-            return
-        quote_info = None
-        quote = data.get("quoted_status_result", None)
-        if quote and "tombstone" not in quote["result"]:
-            qinfo = quote["result"]["legacy"]
+    tweet_info = data.get("legacy")
+    if not isinstance(tweet_info, dict):
+        log.warning("Scraping failed: missing legacy block.", tweet_id=tweet_id)
+        return None
+
+    media_info = (
+        (tweet_info.get("extended_entities") or {}).get("media")
+        or (tweet_info.get("entities") or {}).get("media")
+        or []
+    )
+    if not media_info:
+        log.warning("No media.", tweet_id=tweet_id)
+        return None
+
+    user_result = ((data.get("core") or {}).get("user_results") or {}).get("result")
+    user = _extract_graphql_user(
+        user_result,
+        fallback_id=tweet_info.get("user_id_str") or 0,
+    )
+    if not user:
+        log.warning("Scraping failed: missing user info.", tweet_id=tweet_id)
+        return None
+
+    quote_info: Optional[Tweet] = None
+    quote_container = data.get("quoted_status_result")
+    quote_result = (
+        (quote_container or {}).get("result")
+        if isinstance(quote_container, dict)
+        else None
+    )
+    if isinstance(quote_result, dict) and "tombstone" not in quote_result:
+        qinfo = quote_result.get("legacy") or {}
+        if qinfo:
+            q_user_result = (
+                (quote_result.get("core") or {}).get("user_results") or {}
+            ).get("result")
+            q_user = _extract_graphql_user(
+                q_user_result,
+                fallback_id=qinfo.get("user_id_str") or 0,
+            )
+            quote_url = (tweet_info.get("quoted_status_permalink") or {}).get(
+                "expanded"
+            ) or (
+                TWI["link"].format(
+                    id=qinfo["id_str"],
+                    author=q_user.username,
+                )
+                if q_user and qinfo.get("id_str")
+                else ""
+            )
             quote_info = Tweet(
-                url=tweet_info["quoted_status_permalink"]["expanded"],
-                date=parse(qinfo["created_at"]),
+                url=quote_url,
+                date=_parse_timestamp(qinfo["created_at"]),
                 rawContent=qinfo["full_text"],
                 renderedContent=qinfo["full_text"],
-                id=qinfo["id_str"],
-                user=None,
-                replyCount=qinfo["reply_count"],
-                retweetCount=qinfo["retweet_count"],
-                likeCount=qinfo["favorite_count"],
-                quoteCount=qinfo["quote_count"],
-                conversationId=qinfo["conversation_id_str"],
-                lang=qinfo["lang"],
+                id=int(qinfo["id_str"]),
+                user=q_user,
+                replyCount=int(qinfo.get("reply_count", 0)),
+                retweetCount=int(qinfo.get("retweet_count", 0)),
+                likeCount=int(qinfo.get("favorite_count", 0)),
+                quoteCount=int(qinfo.get("quote_count", 0)),
+                conversationId=int(qinfo.get("conversation_id_str") or qinfo["id_str"]),
+                lang=qinfo.get("lang", "und"),
             )
-        media_info = tweet_info.get("extended_entities", {}).get(
-            "media"
-        ) or tweet_info.get("entities", {}).get("media", [])
-        user = data["core"]["user_results"]["result"]["legacy"]
-        return Tweet(
-            url=TWI["link"].format(
-                id=tweet_info["id_str"],
-                author=user["screen_name"],
-            ),
-            date=parse(tweet_info["created_at"]),
-            rawContent=tweet_info["full_text"],
-            renderedContent=tweet_info["full_text"],
-            id=tweet_info["id_str"],
-            user=User(
-                username=user["screen_name"],
-                id=tweet_info["user_id_str"],
-                displayname=user["name"],
-            ),
-            replyCount=tweet_info["reply_count"],
-            retweetCount=tweet_info["retweet_count"],
-            likeCount=tweet_info["favorite_count"],
-            quoteCount=tweet_info["quote_count"],
-            conversationId=tweet_info["id_str"],
-            lang=tweet_info["lang"],
-            links=[
-                TextLink(
-                    text=url["display_url"],
-                    url=url["expanded_url"],
-                    tcourl=url["url"],
-                    indices=url["indices"],
-                )
-                for url in tweet_info["entities"]["urls"]
-            ]
-            or None,
-            quotedTweet=quote_info,
-            media=(
-                [
-                    (
-                        Photo(
-                            previewUrl=medium["media_url_https"],
-                            fullUrl=medium["media_url_https"],
-                        )
-                        if medium["type"] == "photo"
-                        else Video(
-                            thumbnailUrl=medium["media_url_https"],
-                            variants=[
-                                VideoVariant(
-                                    url=variant["url"],
-                                    contentType=variant["content_type"],
-                                    bitrate=variant.get("bitrate"),
-                                )
-                                for variant in medium["video_info"]["variants"]
-                            ],
-                            duration=(medium["video_info"].get("duration_millis") or 0)
-                            / 1000,
-                        )
-                    )
-                    for medium in media_info
-                ]
-                if media_info
-                else None
-            ),
-        )
+
+    parsed_id = int(tweet_info["id_str"])
+
+    return Tweet(
+        url=TWI["link"].format(
+            id=parsed_id,
+            author=user.username,
+        ),
+        date=_parse_timestamp(tweet_info["created_at"]),
+        rawContent=tweet_info["full_text"],
+        renderedContent=tweet_info["full_text"],
+        id=parsed_id,
+        user=user,
+        replyCount=int(tweet_info.get("reply_count", 0)),
+        retweetCount=int(tweet_info.get("retweet_count", 0)),
+        likeCount=int(tweet_info.get("favorite_count", 0)),
+        quoteCount=int(tweet_info.get("quote_count", 0)),
+        conversationId=int(tweet_info.get("conversation_id_str") or parsed_id),
+        lang=tweet_info.get("lang", "und"),
+        links=_build_links((tweet_info.get("entities") or {}).get("urls")),
+        quotedTweet=quote_info,
+        media=_build_media_list(media_info),
+    )
 
 
 async def process_twitter_medium(medium: Medium) -> Optional[TweetContent]:
-    """Processes twitter medium
-
-    Args:
-        medium (Medium): medium to process
-
-    Returns:
-        Optional[TweetContent]: processed content
-    """
+    """Processes a single Tweet medium item into a TweetContent entry."""
     if isinstance(medium, Photo):
-        if not (matched := re.search(TWI["file"], medium.fullUrl)):
-            log.critical("Couldn't parse file: %s.", medium.fullUrl)
-            return
-        args = matched.groupdict()
-        link = next(TWI["image"].format(**args, size=size) for size in QUALITY)
+        matched = re.search(TWI["file"], medium.fullUrl)
+        if not matched:
+            log.critical("Couldn't parse photo URL.", url=medium.fullUrl)
+            return None
+        link = next(
+            TWI["image"].format(**matched.groupdict(), size=size) for size in QUALITY
+        )
         return TweetContent(
             "photo",
             link,
             await get_file_size(link),
             medium.previewUrl,
         )
-    elif isinstance(medium, Video) or isinstance(medium, Gif):
-        link = next(
-            animated.url
-            for animated in sorted(
-                medium.variants,
-                key=lambda x: x.bitrate or 0,
-                reverse=True,
-            )
-            if animated.contentType == "video/mp4" and (animated.bitrate or 0) < 50 << 20
-        )
+
+    if isinstance(medium, (Video, Gif)):
+        mp4_variants = [
+            v
+            for v in medium.variants
+            if v.contentType == "video/mp4" and (v.bitrate or 0) < MAX_VIDEO_BITRATE_BYTES
+        ]
+        if not mp4_variants:
+            log.warning("No suitable MP4 variant found.", media_type=medium.kind)
+            return None
+        best_variant = max(mp4_variants, key=lambda v: v.bitrate or 0)
         return TweetContent(
             "video",
-            link,
-            await get_file_size(link),
+            best_variant.url,
+            await get_file_size(best_variant.url),
             medium.thumbnailUrl,
         )
-    else:
-        log.critical("Unknown medium format: %s.", medium.__class__.__name__)
-        return
+
+    log.critical("Unknown medium format.", medium_type=medium.__class__.__name__)
+    return None
 
 
 async def get_twitter_media(media: list[Medium]) -> Optional[list[TweetContent]]:
-    """Collects media links from tweet
-
-    Args:
-        media (list[Medium]): tweet media list
-
-    Returns:
-        Optional[list[TweetContent]]: tweet content list
-    """
-    content = []
+    """Collects processed media items from a tweet."""
+    content: list[TweetContent] = []
     for medium in media:
-        if not (item := await process_twitter_medium(medium)):
-            return
+        item = await process_twitter_medium(medium)
+        if not item:
+            return None
         content.append(item)
     return content
 
 
-async def process_tweet(tweet: Tweet) -> Optional[ArtWorkMedia]:
-    """Processes tweet for media
-
-    Args:
-        tweet (Tweet): tweet dictionary
-
-    Returns:
-        Optional[ArtWorkMedia]: twitter media namedtuple
-    """
-    if not (content := await get_twitter_media(tweet.media)):
-        log.warning("Exception occured: No links.")
-        return
-    text: str = tweet.rawContent
-    # replace short links with full
+def _format_tweet_text(tweet: Tweet) -> str:
+    """Expands t.co links, removes media URLs, and appends quoted tweet URLs."""
+    text = tweet.rawContent
     if tweet.links:
         for link in tweet.links:
-            text = text.replace(link.tcourl, link.url)
-    # remove media link from text
+            if link.tcourl and link.url:
+                text = text.replace(link.tcourl, link.url)
+
     text = re.sub(TWI["media"], "", text)
-    # place other links after 2 new lines
-    if tweet.quotedTweet and hasattr(tweet.quotedTweet, "url"):
+
+    if tweet.quotedTweet and tweet.quotedTweet.url:
         text = f"{text}\n\n{tweet.quotedTweet.url}"
+
+    return text.strip()
+
+
+async def process_tweet(tweet: Tweet) -> Optional[ArtWorkMedia]:
+    """Processes a Tweet into an ArtWorkMedia tuple."""
+    if not tweet.media or not tweet.user:
+        log.warning("Tweet missing media or user.", tweet_id=tweet.id)
+        return None
+
+    content = await get_twitter_media(tweet.media)
+    if not content:
+        log.warning("Failed to resolve media links.", tweet_id=tweet.id)
+        return None
+
+    formatted_text = await unescape_html(_format_tweet_text(tweet))
+
     return ArtWorkMedia(
-        LINKS["twitter"]["link"].format(id=tweet.id, author=tweet.user.username),
-        LINKS["twitter"]["type"],
+        TWI["link"].format(id=tweet.id, author=tweet.user.username),
+        TWI["type"],
         int(tweet.id),
         tuple(item.type for item in content),
         int(tweet.user.id),
@@ -496,154 +738,47 @@ async def process_tweet(tweet: Tweet) -> Optional[ArtWorkMedia]:
         tweet.user.username,
         tweet.date,
         "",
-        await unescape_html(text.strip()),
+        formatted_text,
         tuple(item.link for item in content),
         tuple(item.size for item in content),
         tuple(item.thumb for item in content),
     )
 
 
-async def get_from_secret_api(tweet_id: int) -> Optional[Tweet]:
-    """Gets tweet info from secret twitter api by tweet id
-
-    Args:
-        tweet_id (int): tweet id
-
-    Returns:
-        Optional[Tweet]: tweet dictionary
-    """
-    if response := await make_request(
-        url=bot_settings.secret_api_url,
-        params={
-            "api_key": bot_settings.secret_api_key,
-            "tweet_id": tweet_id,
-        },
-        timeout=60,
-    ):
-        # check response
-        if response.is_error:
-            return
-        log.debug("Request to API succeeded.")
-        try:
-            if not (tweet_info := orjson.loads(response.content)):
-                log.warning("Failed to get tweet.")
-                return
-        except orjson.JSONDecodeError:
-            log.warning("Couldn't decode json response: %r.", response.content)
-            return
-        log.debug("JSON: %r.", tweet_info)
-        user_info, media_info, links_info, quote_info = (
-            tweet_info.get("user"),
-            tweet_info.get("media"),
-            tweet_info.get("links"),
-            tweet_info.get("quotedTweet"),
-        )
-        if not media_info:
-            return
-        media = []
-        for medium in media_info:
-            if not (kind := medium.get("kind")):
-                continue
-            if kind == "Photo":
-                media.append(Photo(**medium))
-            else:
-                variants = []
-                for variant in medium["variants"]:
-                    variants.append(VideoVariant(**variant))
-                medium["variants"] = variants
-                media.append(Video(**medium))
-        # process links
-        links = []
-        if links_info:
-            for link in links_info:
-                links.append(
-                    TextLink(
-                        text=link.get("text"),
-                        url=link["url"],
-                        tcourl=link.get("tcourl"),
-                        indices=tuple(link["indices"]),
-                    )
-                )
-        # process quote
-        quote = None
-        if quote_info:
-            quoted_user = quote_info["user"]
-            quote = Tweet(
-                url=quote_info["url"],
-                date=datetime.datetime.fromtimestamp(quote_info["date"]),
-                rawContent=quote_info["rawContent"],
-                renderedContent=quote_info["renderedContent"],
-                id=quote_info["id"],
-                replyCount=quote_info["replyCount"],
-                retweetCount=quote_info["retweetCount"],
-                likeCount=quote_info["likeCount"],
-                quoteCount=quote_info["quoteCount"],
-                conversationId=quote_info["conversationId"],
-                lang=quote_info["lang"],
-                user=User(
-                    username=quoted_user["username"],
-                    id=quoted_user["id"],
-                    displayname=quoted_user["displayname"],
-                ),
-            )
-        # return tweet
-        return Tweet(
-            url=tweet_info["url"],
-            date=datetime.datetime.fromtimestamp(tweet_info["date"]),
-            rawContent=tweet_info["rawContent"],
-            renderedContent=tweet_info["renderedContent"],
-            id=tweet_info["id"],
-            replyCount=tweet_info["replyCount"],
-            retweetCount=tweet_info["retweetCount"],
-            likeCount=tweet_info["likeCount"],
-            quoteCount=tweet_info["quoteCount"],
-            conversationId=tweet_info["conversationId"],
-            lang=tweet_info["lang"],
-            links=links,
-            user=User(
-                username=user_info["username"],
-                id=user_info["id"],
-                displayname=user_info["displayname"],
-            ),
-            quotedTweet=quote,
-            media=media,
-        )
-
-
 async def get_twitter_links(tweet_id: int | str) -> Optional[ArtWorkMedia]:
-    """Gets twitter media links
-
-    Args:
-        tweet_id (int | str): tweet id
-
-    Returns:
-        Optional[ArtWorkMedia]: twitter media namedtuple
-    """
+    """Fetches a tweet across fallback sources and returns processed media."""
     try:
-        tweet_id = int(tweet_id)
-    except ValueError:
-        log.error("Invalid tweet id.")
-        return
-    try:
-        for get_tweet in (
-            get_from_secret_api,  # best
-            get_from_twimg_api,  # from twitter
-            get_from_twitter_api,  # great
-        ):
-            if tweet := await get_tweet(tweet_id):
-                break
-        else:
-            log.error("No tweet.")
-            return
-    except Exception as ex:
-        log.error(
-            "Error %s: %r.",
-            ex.__class__.__name__,
-            ex,
-            exc_info=True,
-        )
-        return
+        parsed_id = int(tweet_id)
+    except (ValueError, TypeError):
+        log.error("Invalid tweet id.", tweet_id=tweet_id)
+        return None
+
+    tweet: Optional[Tweet] = None
+    for fetcher in (
+        get_from_secret_api,
+        get_from_twimg_api,
+        get_from_twitter_api,
+    ):
+        try:
+            tweet = await fetcher(parsed_id)
+        except Exception as ex:
+            log.warning(
+                "Fetcher failed, trying next source.",
+                fetcher=fetcher.__name__,
+                tweet_id=parsed_id,
+                error=str(ex),
+            )
+            tweet = None
+
+        if tweet:
+            break
+
+    if not tweet:
+        log.error("No tweet found across all sources.", tweet_id=parsed_id)
+        return None
+
     if not tweet.media:
-        log.error("No media.")
-        return
+        log.error("Tweet contains no media.", tweet_id=parsed_id)
+        return None
+
     return await process_tweet(tweet)
