@@ -556,7 +556,14 @@ async def get_from_secret_api(tweet_id: int) -> Optional[Tweet]:
         links = []
         if links_info:
             for link in links_info:
-                links.append(TextLink(**link))
+                links.append(
+                    TextLink(
+                        text=link.get("text"),
+                        url=link["url"],
+                        tcourl=link.get("tcourl"),
+                        indices=tuple(link["indices"]),
+                    )
+                )
         # process quote
         quote = None
         if quote_info:
