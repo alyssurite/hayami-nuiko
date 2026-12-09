@@ -6,7 +6,7 @@ import os
 import re
 
 from typing import Any, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 # download from any network now
 import gallery_dl
@@ -42,14 +42,47 @@ from yaminui.extra.settings import bot_settings
 # get logger
 log: structlog.BoundLogger = structlog.get_logger(__name__)
 
-# twitter quality
-QUALITY = ("orig", "large", "medium", "small")
+# twitter image sizes, the best first (same order as in api.py)
+QUALITY = ("orig", "4096x4096", "large", "medium", "small")
 
 # twitter dictionary
 TWI = LINKS["twitter"]
 
 # max video size in bytes (~50 MiB)
-MAX_VIDEO_BITRATE_BYTES = 50 << 20
+MAX_VIDEO_SIZE = 50 << 20
+
+# shortened twitter link
+TCO_RE = re.compile(r"https?://t\.co/\w+")
+
+# x.com link (also www. and mobile.), but not x.company.com or x.com.evil.com
+XCOM_RE = re.compile(
+    r"(?P<scheme>https?://)(?:(?:www|mobile)\.)?x\.com(?!\.?[\w-])",
+    re.IGNORECASE,
+)
+
+# any url inside a text; ASCII only, so it stops at Japanese quotes/brackets
+URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
+
+# punctuation that is much more likely to belong to the sentence than to a url
+URL_TRAILING_PUNCTUATION = ".,;:!?'"
+
+# hosts of twitter links (x.com ones are turned into twitter.com later)
+TWITTER_HOSTS = frozenset(
+    f"{prefix}{domain}"
+    for prefix in ("", "www.", "mobile.")
+    for domain in ("twitter.com", "x.com")
+)
+
+# /user/status/123, /i/status/123, /i/web/status/123 (+ /photo/1 and the like)
+STATUS_PATH_RE = re.compile(
+    r"^/(?:i/web|[^/]+)/status/(?P<id>\d+)(?P<rest>(?:/[^/]+)*)/?$"
+)
+
+# youtube hosts and the query keys that are only tracking
+YOUTUBE_HOSTS = frozenset(
+    {"youtu.be", "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+)
+YOUTUBE_TRACKING_KEYS = frozenset({"si"})
 
 
 @dataclass_json
@@ -59,6 +92,9 @@ class TextLink:
     url: str
     tcourl: Optional[str]
     indices: tuple[int, int]
+    # link to the tweet's own attachment (pic.x.com/...): it must be removed
+    # from the text instead of being expanded
+    media: bool = False
 
 
 class Medium:
@@ -139,11 +175,6 @@ class Tweet:
     def __str__(self) -> str:
         return self.url
 
-    def to_dict(self) -> dict[str, Any]:
-        data = dataclass_json.config().encoder(self)
-        data["_type"] = "tweet"
-        return data
-
 
 def _parse_json_payload(raw_content: bytes, source: str) -> Optional[dict[str, Any]]:
     """Safely decodes a JSON response payload."""
@@ -161,12 +192,17 @@ def _parse_json_payload(raw_content: bytes, source: str) -> Optional[dict[str, A
 
 
 def _parse_timestamp(value: Any) -> datetime.datetime:
-    """Parses ISO/Twitter date strings or Unix timestamps into a datetime."""
+    """Parses ISO/Twitter date strings or Unix timestamps into an aware datetime.
+
+    Naive dates are UTC, the same way api.py treats them.
+    """
     if isinstance(value, (int, float)):
-        return datetime.datetime.fromtimestamp(value)
-    if isinstance(value, datetime.datetime):
-        return value
-    return parse(str(value))
+        value = datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
+    elif not isinstance(value, datetime.datetime):
+        value = parse(str(value))
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.timezone.utc)
+    return value
 
 
 def _build_media_list(media_items: list[dict[str, Any]]) -> list[Photo | Video | Gif]:
@@ -220,21 +256,56 @@ def _build_media_list(media_items: list[dict[str, Any]]) -> list[Photo | Video |
 
 
 def _build_links(raw_links: Optional[list[dict[str, Any]]]) -> Optional[list[TextLink]]:
-    """Normalizes link entities from API payloads."""
+    """Normalizes links from api.py's /get_tweet payload.
+
+    Those are already TextLink dictionaries: "url" is the expanded link and
+    "tcourl" is the short one. Raw twitter entities are different ("url" is the
+    t.co link, "expanded_url" is the real one), use `_entity_links` for them.
+    """
     if not raw_links:
         return None
     normalized: list[TextLink] = []
     for link in raw_links:
+        if "tcourl" not in link:
+            # an item of a raw entity list, don't mistake t.co for the real url
+            normalized.extend(_entity_links({"urls": [link]}))
+            continue
         indices = link.get("indices") or (0, 0)
         normalized.append(
             TextLink(
                 text=link.get("text") or link.get("display_url"),
-                url=link.get("url") or link.get("expanded_url", ""),
-                tcourl=link.get("tcourl") or link.get("url"),
+                url=link.get("url") or link.get("expanded_url") or "",
+                tcourl=link.get("tcourl"),
                 indices=(int(indices[0]), int(indices[1])),
+                media=bool(link.get("media", False)),
             )
         )
     return normalized or None
+
+
+def _entity_links(entities: dict[str, Any]) -> list[TextLink]:
+    """Collects links from raw twitter entities: both "urls" and "media".
+
+    Media links must be collected too, otherwise the t.co link to the tweet's
+    own attachment stays in the text when the tweet also has a regular link.
+    """
+    links: list[TextLink] = []
+    for key, is_media in (("urls", False), ("media", True)):
+        for entity in entities.get(key) or []:
+            if not entity.get("url"):
+                continue
+            indices = entity.get("indices") or (0, 0)
+            links.append(
+                TextLink(
+                    text=entity.get("display_url"),
+                    url=entity.get("expanded_url") or entity["url"],
+                    tcourl=entity["url"],
+                    indices=(int(indices[0]), int(indices[1])),
+                    media=is_media,
+                )
+            )
+    links.sort(key=lambda link: link.indices)
+    return links
 
 
 def _build_tweet_from_bot_payload(payload: dict[str, Any]) -> Optional[Tweet]:
@@ -362,11 +433,16 @@ async def get_from_twimg_api(tweet_id: int) -> Optional[Tweet]:
         return None
 
     if tomb := tweet_info.get("tombstone"):
-        error_text = tomb.get("text", {}).get("text", "")
+        error_text = (tomb.get("text") or {}).get("text", "")
         if error_text.startswith("Age-restricted"):
             log.warning("Age-restricted content.", tweet_id=tweet_id)
         else:
             log.warning("Dead tweet.", tweet_id=tweet_id)
+        return None
+
+    if tweet_info.get("note_tweet"):
+        # the syndication text of a long tweet is cut, let another source do it
+        log.warning("Note tweet.", tweet_id=tweet_id)
         return None
 
     user_data = tweet_info.get("user")
@@ -385,7 +461,7 @@ async def get_from_twimg_api(tweet_id: int) -> Optional[Tweet]:
         quote_info = Tweet(
             url=TWI["link"].format(
                 id=quote["id_str"],
-                author=q_user.get("screen_name", ""),
+                author=q_user.get("screen_name", "i"),
             ),
             date=_parse_timestamp(quote["created_at"]),
             rawContent=quote["text"],
@@ -408,12 +484,6 @@ async def get_from_twimg_api(tweet_id: int) -> Optional[Tweet]:
             lang=quote.get("lang", "und"),
         )
 
-    raw_entities = (
-        tweet_info.get("entities", {}).get("urls")
-        or tweet_info.get("entities", {}).get("media")
-        or []
-    )
-
     return Tweet(
         url=TWI["link"].format(
             id=tweet_info["id_str"],
@@ -428,13 +498,13 @@ async def get_from_twimg_api(tweet_id: int) -> Optional[Tweet]:
             id=int(user_data["id_str"]),
             displayname=user_data.get("name"),
         ),
-        replyCount=0,
-        retweetCount=0,
-        likeCount=0,
+        replyCount=int(tweet_info.get("reply_count") or 0),
+        retweetCount=int(tweet_info.get("retweet_count") or 0),
+        likeCount=int(tweet_info.get("favorite_count") or 0),
         quoteCount=0,
         conversationId=int(tweet_info["id_str"]),
         lang=tweet_info.get("lang", "und"),
-        links=_build_links(raw_entities),
+        links=_entity_links(tweet_info.get("entities") or {}) or None,
         quotedTweet=quote_info,
         media=_build_media_list(media_info),
     )
@@ -601,16 +671,15 @@ async def get_from_twitter_api(tweet_id: int) -> Optional[Tweet]:
                 q_user_result,
                 fallback_id=qinfo.get("user_id_str") or 0,
             )
-            quote_url = (tweet_info.get("quoted_status_permalink") or {}).get(
-                "expanded"
-            ) or (
-                TWI["link"].format(
-                    id=qinfo["id_str"],
-                    author=q_user.username,
+            # build the url from the api data: the permalink has the case of
+            # the username as it was typed and a tracking query
+            if q_user and qinfo.get("id_str"):
+                quote_url = TWI["link"].format(id=qinfo["id_str"], author=q_user.username)
+            else:
+                quote_url = clean_url(
+                    (tweet_info.get("quoted_status_permalink") or {}).get("expanded")
+                    or ""
                 )
-                if q_user and qinfo.get("id_str")
-                else ""
-            )
             quote_info = Tweet(
                 url=quote_url,
                 date=_parse_timestamp(qinfo["created_at"]),
@@ -644,7 +713,7 @@ async def get_from_twitter_api(tweet_id: int) -> Optional[Tweet]:
         quoteCount=int(tweet_info.get("quote_count", 0)),
         conversationId=int(tweet_info.get("conversation_id_str") or parsed_id),
         lang=tweet_info.get("lang", "und"),
-        links=_build_links((tweet_info.get("entities") or {}).get("urls")),
+        links=_entity_links(tweet_info.get("entities") or {}) or None,
         quotedTweet=quote_info,
         media=_build_media_list(media_info),
     )
@@ -668,19 +737,31 @@ async def process_twitter_medium(medium: Medium) -> Optional[TweetContent]:
         )
 
     if isinstance(medium, (Video, Gif)):
-        mp4_variants = [
-            v
-            for v in medium.variants
-            if v.contentType == "video/mp4" and (v.bitrate or 0) < MAX_VIDEO_BITRATE_BYTES
-        ]
+        # the best quality first
+        mp4_variants = sorted(
+            (v for v in medium.variants if v.contentType == "video/mp4"),
+            key=lambda v: v.bitrate or 0,
+            reverse=True,
+        )
         if not mp4_variants:
             log.warning("No suitable MP4 variant found.", media_type=medium.kind)
             return None
-        best_variant = max(mp4_variants, key=lambda v: v.bitrate or 0)
+        # the best variant that is not too big; an unknown size is accepted
+        for best_variant in mp4_variants:
+            size = await get_file_size(best_variant.url)
+            if not size or size <= MAX_VIDEO_SIZE:
+                break
+        else:
+            # best_variant is now the smallest one
+            log.warning(
+                "Every MP4 variant is over the size limit, using the smallest.",
+                media_type=medium.kind,
+                size=size,
+            )
         return TweetContent(
             "video",
             best_variant.url,
-            await get_file_size(best_variant.url),
+            size,
             medium.thumbnailUrl,
         )
 
@@ -699,20 +780,87 @@ async def get_twitter_media(media: list[Medium]) -> Optional[list[TweetContent]]
     return content
 
 
+def normalize_twitter_links(text: str) -> str:
+    """Replaces x.com links with twitter.com ones."""
+    return XCOM_RE.sub(r"\g<scheme>twitter.com", text)
+
+
+def _drop_query_keys(query: str, keys: frozenset[str]) -> str:
+    """Removes given keys from a query, everything else is kept byte for byte."""
+    return "&".join(
+        part for part in query.split("&") if part.split("=", 1)[0] not in keys
+    )
+
+
+def clean_url(url: str, quote: Optional[Tweet] = None) -> str:
+    """Removes tracking garbage from a url.
+
+    * twitter tweet links lose the whole query ("?s=20", "?t=...&s=46", "?a=...");
+      if such a link points to the quoted tweet it is replaced with the quote's
+      own url, rebuilt from the api data (so the author has the proper case),
+    * youtube links lose the "si" key, other keys (like "t=" timecode) stay,
+    * everything else is returned as is.
+    """
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host in TWITTER_HOSTS and (matched := STATUS_PATH_RE.match(parts.path)):
+        if (
+            quote
+            and quote.user
+            and quote.url
+            and not matched["rest"]
+            and int(matched["id"]) == quote.id
+        ):
+            return quote.url
+        return urlunsplit(parts._replace(query=""))
+    if host in YOUTUBE_HOSTS and parts.query:
+        query = _drop_query_keys(parts.query, YOUTUBE_TRACKING_KEYS)
+        return urlunsplit(parts._replace(query=query))
+    return url
+
+
+def clean_text_urls(text: str, quote: Optional[Tweet] = None) -> str:
+    """Applies `clean_url` to every url in the text."""
+
+    def replace(matched: re.Match) -> str:
+        url, tail = matched.group(0), ""
+        while url and (
+            url[-1] in URL_TRAILING_PUNCTUATION
+            or (url[-1] == ")" and url.count(")") > url.count("("))
+        ):
+            url, tail = url[:-1], url[-1] + tail
+        return clean_url(url, quote) + tail
+
+    return URL_RE.sub(replace, text)
+
+
 def _format_tweet_text(tweet: Tweet) -> str:
-    """Expands t.co links, removes media URLs, and appends quoted tweet URLs."""
-    text = tweet.rawContent
-    if tweet.links:
-        for link in tweet.links:
-            if link.tcourl and link.url:
-                text = text.replace(link.tcourl, link.url)
+    """Returns tweet text with every t.co link replaced by the real one.
 
-    text = re.sub(TWI["media"], "", text)
+    * regular links are replaced with their expanded version,
+    * links to the tweet's own media are removed,
+    * x.com links are replaced with twitter.com ones,
+    * tracking garbage is removed from links (see `clean_url`),
+    * links to the quoted tweet are rebuilt from the api data,
+    * the quoted tweet link is appended unless the text already has it.
 
-    if tweet.quotedTweet and tweet.quotedTweet.url:
-        text = f"{text}\n\n{tweet.quotedTweet.url}"
-
-    return text.strip()
+    Must give the same text as `expand_text_links` of api.py.
+    """
+    text = tweet.rawContent or ""
+    for link in tweet.links or []:
+        if not link.tcourl:
+            continue
+        text = text.replace(link.tcourl, "" if link.media else link.url)
+    # remove media links that the source didn't report as links
+    text = re.sub(TWI["media"], "", text).strip()
+    # some sources give the text with x.com links already
+    text = normalize_twitter_links(text)
+    quote = tweet.quotedTweet
+    text = clean_text_urls(text, quote)
+    # place quoted tweet link after 2 new lines, but don't duplicate it
+    if quote and quote.url and str(quote.id) not in text:
+        text = f"{text}\n\n{quote.url}"
+    return text
 
 
 async def process_tweet(tweet: Tweet) -> Optional[ArtWorkMedia]:
@@ -767,6 +915,7 @@ async def get_twitter_links(tweet_id: int | str) -> Optional[ArtWorkMedia]:
                 fetcher=fetcher.__name__,
                 tweet_id=parsed_id,
                 error=str(ex),
+                exc_info=True,
             )
             tweet = None
 

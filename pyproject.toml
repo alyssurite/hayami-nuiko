@@ -33,7 +33,6 @@ structlog = "^26.1.0"
 psycopg = {extras = ["binary"], version = "^3.3.10"}
 pytest = "^9.2.0"
 
-
 [tool.poetry.group.dev.dependencies]
 pre-commit = "^4.7.0"
 
@@ -52,12 +51,9 @@ lines_between_types = 1
 line-length = 90
 include = '\.pyi?$'
 
-
 [tool.ruff]
 lint.select = ["E", "F", "B"]
 lint.ignore = []
-
-# Exclude a variety of commonly ignored directories.
 exclude = [
     ".bzr",
     ".direnv",
@@ -81,12 +77,13 @@ exclude = [
     "venv",
 ]
 lint.per-file-ignores = {}
-
-# Same as Black.
 line-length = 90
-
-# Allow unused variables when underscore-prefixed.
 lint.dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 
 # Assume Python 3.12.
 target-version = "py312"
+
+[tool.pytest.ini_options]
+markers = ["live: hit the real services, run explicitly with -m live"]
+addopts = "-m 'not live'"
+filterwarnings = ["ignore:ssl.OP_NO_SSL:DeprecationWarning"]

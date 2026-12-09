@@ -1,10 +1,14 @@
 """Live integration tests for Twitter backends, media resolution, and formatting.
 
-Run live tests explicitly, e.g.:
+These hit the real services, so they are for running from time to time:
     pytest yaminui/test/test_twitter_links.py -m live
+
+Everything that doesn't need the network (parsing, text formatting, the video
+size limit) is tested offline in test_twitter_sync.py.
 """
 
 import os
+import re
 
 from typing import Optional
 
@@ -18,6 +22,10 @@ pytestmark = pytest.mark.live
 
 # Known public tweet with media (update if a tweet is removed or changes)
 LIVE_TWEET_ID = int(os.getenv("TEST_TWITTER_TWEET_ID", "2052384152918589462"))
+
+# tracking garbage that must never reach the user
+TWEET_LINK_WITH_QUERY_RE = re.compile(r"(?:twitter|x)\.com/\S+/status/\d+\?")
+YOUTUBE_SI_RE = re.compile(r"(?:youtu\.be|youtube\.com)/\S*[?&]si=")
 
 
 def _has_secret_api_config() -> bool:
@@ -61,6 +69,34 @@ def _assert_valid_tweet(tweet: Optional[tw.Tweet], *, source_name: str) -> tw.Tw
         assert isinstance(tweet.quotedTweet.rawContent, str)
 
     return tweet
+
+
+async def _fetch_all_sources(tweet_id: int = LIVE_TWEET_ID) -> dict[str, tw.Tweet]:
+    """Asks every source that is configured, returns the ones that answered."""
+    sources = {"twimg": tw.get_from_twimg_api}
+    if _has_secret_api_config():
+        sources["secret_api"] = tw.get_from_secret_api
+    if _has_graphql_cookies():
+        sources["graphql"] = tw.get_from_twitter_api
+    tweets = {}
+    for name, fetch in sources.items():
+        if tweet := await fetch(tweet_id):
+            tweets[name] = tweet
+    return tweets
+
+
+def _assert_clean_text(text: str, *, where: str) -> None:
+    assert "t.co/" not in text, f"{where}: unexpanded t.co link in {text!r}"
+    assert (
+        "pic.x.com" not in text and "pic.twitter.com" not in text
+    ), f"{where}: media link left in {text!r}"
+    assert not re.search(
+        r"https?://(?:www\.|mobile\.)?x\.com", text
+    ), f"{where}: x.com link left in {text!r}"
+    assert not TWEET_LINK_WITH_QUERY_RE.search(
+        text
+    ), f"{where}: tracking query left in {text!r}"
+    assert not YOUTUBE_SI_RE.search(text), f"{where}: youtube si= left in {text!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -135,3 +171,15 @@ async def test_live_get_twitter_links_end_to_end():
     # Verify t.co links were expanded and media URLs stripped in the final text
     assert isinstance(result.desc, str) and len(result.desc) > 0
     assert "https://t.co/" not in result.desc
+    # ... and no x.com links, no tracking garbage (see api.py clean_url)
+    _assert_clean_text(result.desc, where="get_twitter_links")
+
+
+@pytest.mark.anyio
+async def test_live_every_source_gives_the_same_text():
+    # whatever source answered, the user must see the same text
+    tweets = await _fetch_all_sources()
+    if len(tweets) < 2:
+        pytest.skip("need at least two sources that answer")
+    texts = {name: tw._format_tweet_text(t) for name, t in tweets.items()}
+    assert len(set(texts.values())) == 1, texts
