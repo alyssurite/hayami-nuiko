@@ -3,7 +3,9 @@
 from typing import Optional
 
 # parse json
-import orjson
+import msgspec
+
+# logging
 import structlog
 
 # pixiv api
@@ -48,14 +50,14 @@ async def get_pixiv_media(illust: dict) -> ArtWorkMedia:
             response := await make_request(
                 "https://ugoira.huggy.moe/api/illusts/queue",
                 headers={**FAKE_HEADERS, "Content-Type": "application/json"},
-                data=orjson.dumps({"text": str(illust.id)}),
+                data=msgspec.json.encode({"text": str(illust.id)}),
             )
         ):
             return
         try:
-            if not (ugoira := orjson.loads(response.content))["ok"]:
+            if not (ugoira := msgspec.json.decode(response.content))["ok"]:
                 return
-        except orjson.JSONDecodeError:
+        except msgspec.DecodeError:
             log.warning("Couldn't decode json response: %r.", response.content)
             return
         else:

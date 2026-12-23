@@ -1,7 +1,9 @@
 from pathlib import Path
 
 # parse json
-import orjson
+import msgspec
+
+# logging
 import structlog
 
 # working with database
@@ -40,10 +42,11 @@ def dumper(table, filename: str) -> None:
     dst = Path(".dump")
     with Session(ENGINE) as s:
         (dst / filename).with_suffix(".json").write_text(
-            orjson.dumps(
-                [row2dict(obj) for obj in s.query(table)],
+            msgspec.json.format(
+                msgspec.json.encode(
+                    [row2dict(obj) for obj in s.query(table)], enc_hook=str
+                ),
                 indent=4,
-                default=str,
             )
         )
 

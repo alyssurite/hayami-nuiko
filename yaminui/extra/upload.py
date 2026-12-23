@@ -6,7 +6,9 @@ from base64 import urlsafe_b64encode
 from pathlib import Path
 
 # parse json
-import orjson
+import msgspec
+
+# logging
 import structlog
 
 # parse HTML error pages gracefully
@@ -41,8 +43,8 @@ def _parse_json_response(response, action_desc: str) -> dict:
     extracts the message cleanly so it can be retried by @retry_request.
     """
     try:
-        return orjson.loads(response.content)
-    except orjson.JSONDecodeError as err:
+        return msgspec.json.decode(response.content)
+    except msgspec.DecodeError as err:
         status_code = getattr(response, "status_code", "N/A")
         raw_content = response.content.decode("utf-8", errors="replace")
 

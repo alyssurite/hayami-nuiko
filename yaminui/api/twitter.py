@@ -12,7 +12,9 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import gallery_dl
 
 # parse json
-import orjson
+import msgspec
+
+# logging
 import structlog
 
 # json-serializable dataclasses
@@ -179,8 +181,8 @@ class Tweet:
 def _parse_json_payload(raw_content: bytes, source: str) -> Optional[dict[str, Any]]:
     """Safely decodes a JSON response payload."""
     try:
-        parsed = orjson.loads(raw_content)
-    except orjson.JSONDecodeError:
+        parsed = msgspec.json.decode(raw_content)
+    except msgspec.DecodeError:
         log.warning("Failed to decode JSON response", source=source, raw=raw_content)
         return None
 

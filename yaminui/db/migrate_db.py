@@ -1,7 +1,9 @@
 from pathlib import Path
 
 # parse json
-import orjson
+import msgspec
+
+# logging
 import structlog
 
 # working with timezone
@@ -51,8 +53,8 @@ def migrate_db() -> None:
     """Read exported jsons and insert data in database"""
     src = Path(".dump")
     log.info("Reading User and Channel json files...")
-    users = orjson.loads((src / "users.json").read_bytes())
-    channels = orjson.loads((src / "channels.json").read_bytes())
+    users = msgspec.json.decode((src / "users.json").read_bytes())
+    channels = msgspec.json.decode((src / "channels.json").read_bytes())
     log.info("Done!")
 
     log.info("Inserting Users and Channels to database...")
@@ -73,7 +75,7 @@ def migrate_db() -> None:
     return
 
     log.info("Inserting Posts and ArtWorks to database...")
-    artposts = orjson.loads((src / "artworks.json").read_bytes())
+    artposts = msgspec.json.decode((src / "artworks.json").read_bytes())
     with Session(ENGINE) as s:
         for artpost in artposts:
             # adding artwork...
@@ -133,8 +135,8 @@ def old_migrate_db() -> None:
     """Read exported jsons and insert data in database"""
     src = Path(".src")
     log.info("Reading User and Channel json files...")
-    users = orjson.loads((src / "users.json").read_bytes())
-    channels = orjson.loads((src / "channels.json").read_bytes())
+    users = msgspec.json.decode((src / "users.json").read_bytes())
+    channels = msgspec.json.decode((src / "channels.json").read_bytes())
     log.info("Done!")
 
     log.info("Inserting Users and Channels to database...")
@@ -158,7 +160,7 @@ def old_migrate_db() -> None:
     log.info("Inserting ArtWorks to database...")
     for path in dirs:
         channel = chans[path.name]
-        messages = orjson.loads((path / "result.json").read_bytes())["messages"]
+        messages = msgspec.json.decode((path / "result.json").read_bytes())["messages"]
         with Session(ENGINE) as s:
             log.info("Channel: %s...", channel.name)
             for message in messages:
