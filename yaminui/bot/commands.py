@@ -145,7 +145,7 @@ async def command_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if context.user_data.get(BotState.CHANNEL, None):
         await send_reply(
             update,
-            "*Ehm\\.\\.\\.*\n" "Please, forward a post from *your channel* already\\.",
+            "*Ehm\\.\\.\\.*\nPlease, forward a post from *your channel* already\\.",
         )
         return BotState.CHANNEL
     context.user_data[BotState.CHANNEL] = True

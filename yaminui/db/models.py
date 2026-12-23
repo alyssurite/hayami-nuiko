@@ -1,7 +1,7 @@
 """Database models module"""
 
 from datetime import datetime
-from typing import Annotated, List, Optional
+from typing import Annotated
 
 from sqlalchemy import (
     ARRAY,
@@ -68,25 +68,25 @@ class Channel(Base):
         raise ValueError(f"Field {key!r} is read-only.")
 
     # channel name
-    name: Mapped[Optional[str]]
+    name: Mapped[str | None]
     # channel link
-    link: Mapped[Optional[str]]
+    link: Mapped[str | None]
     # if bot is admin
     is_admin: Mapped[bool0]
 
     # RL: 1-1 Admin with Channels
-    admin: Mapped[Optional["User"]] = relationship(back_populates="channel")
+    admin: Mapped[User | None] = relationship(back_populates="channel")
     # FK: admin user
-    admin_id: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("user.id"))
+    admin_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("user.id"))
 
     # RL: 1-M Channnel posts
-    posts: Mapped[List["Post"]] = relationship(
+    posts: Mapped[list[Post]] = relationship(
         back_populates="channel",
         foreign_keys="Post.channel_id",
     )
 
     # RL: 1-M Channnel reposts
-    reposts: Mapped[List["Post"]] = relationship(
+    reposts: Mapped[list[Post]] = relationship(
         back_populates="forwarded_channel",
         foreign_keys="Post.forwarded_channel_id",
     )
@@ -121,12 +121,12 @@ class User(Base):
         return value
 
     # full name = first name + last name
-    full_name: Mapped[Optional[str]]
+    full_name: Mapped[str | None]
     # nick name if available
-    nick_name: Mapped[Optional[str]]
+    nick_name: Mapped[str | None]
 
     # RL: 1-1 Admin with Channel
-    channel: Mapped[Optional["Channel"]] = relationship("Channel", back_populates="admin")
+    channel: Mapped[Channel | None] = relationship("Channel", back_populates="admin")
 
     # enable posting video and gifs
     media_mode: Mapped[bool0]
@@ -196,7 +196,7 @@ class User(Base):
         raise ValueError(f"Invalid value {value!r} for field {key!r}.")
 
     # all info about the last link, depending on the type
-    last_info: Mapped[Optional[dict]] = mapped_column(JSON)
+    last_info: Mapped[dict | None] = mapped_column(JSON)
     # in case if user should be banned
     is_banned: Mapped[bool0]
     # if user was deleted
@@ -216,7 +216,7 @@ class Post(Base):
     # FK: artwork that post contains
     artwork_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("artwork.id"))
     # RL: M-1 Posts with Artwork
-    artwork: Mapped["ArtWork"] = relationship(
+    artwork: Mapped[ArtWork] = relationship(
         back_populates="posts", foreign_keys=[artwork_id]
     )
 
@@ -226,7 +226,7 @@ class Post(Base):
         ForeignKey("channel.id"),
     )
     # RL: M-1 Posts in Channel
-    channel: Mapped["Channel"] = relationship(
+    channel: Mapped[Channel] = relationship(
         back_populates="posts",
         foreign_keys=[channel_id],
     )
@@ -241,12 +241,12 @@ class Post(Base):
     is_forwarded: Mapped[bool0]
 
     # FK: channel that post is forwarded from
-    forwarded_channel_id: Mapped[Optional[int]] = mapped_column(
+    forwarded_channel_id: Mapped[int | None] = mapped_column(
         BigInteger,
         ForeignKey("channel.id"),
     )
     # RL: M-1 Forwarded Posts from Channel
-    forwarded_channel: Mapped[Optional["Channel"]] = relationship(
+    forwarded_channel: Mapped[Channel | None] = relationship(
         back_populates="reposts",
         foreign_keys=[forwarded_channel_id],
     )
@@ -293,13 +293,13 @@ class ArtWork(Base):
         raise ValueError(f"Invalid value {value!r} for field {key!r}.")
 
     # RL: 1-M Channnel posts
-    posts: Mapped[List["Post"]] = relationship(
+    posts: Mapped[list[Post]] = relationship(
         back_populates="artwork",
         foreign_keys="Post.artwork_id",
     )
 
     # files
-    files: Mapped[Optional[List[str]]] = mapped_column(ARRAY(String, dimensions=1))
+    files: Mapped[list[str] | None] = mapped_column(ARRAY(String, dimensions=1))
 
     # add unique constraints
     __table_args__ = (

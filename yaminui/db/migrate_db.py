@@ -105,7 +105,7 @@ def migrate_db() -> None:
                 "channel_id": artpost["channel_id"],
                 "post_id": artpost["post_id"],
                 "post_date": artpost["post_date"],
-                "is_original": False if artpost["is_forwarded"] else True,
+                "is_original": not artpost["is_forwarded"],
                 "is_forwarded": artpost["is_forwarded"],
                 "forwarded_channel_id": artpost["forwarded_channel_id"],
             }

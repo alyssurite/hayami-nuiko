@@ -1,8 +1,7 @@
 """Answer query functions module"""
 
 # working with timezone
-from datetime import timezone as tz
-from typing import Optional
+from datetime import UTC
 
 # working with URLs
 from urllib.parse import unquote
@@ -99,7 +98,7 @@ async def get_messages_to_repost(
     return (PostingResult.STATE_CONTINUE, messages)
 
 
-async def get_source_channel(message: Message) -> Optional[int]:
+async def get_source_channel(message: Message) -> int | None:
     if source := (message.forward_from_chat or message.chat):
         with Session() as session:
             if channel := session.get(Channel, source.id):
@@ -140,7 +139,7 @@ async def answer_query_twitter(
     data: UserData,
     art: dict,
     post_dict: dict,
-    illust: str = None,
+    illust: str | None = None,
     above: bool = False,
 ):
     if illust:
@@ -202,7 +201,7 @@ async def answer_query_pixiv(
     data: UserData,
     art: dict,
     post_dict: dict,
-    illust: str = None,
+    illust: str | None = None,
     above: bool = False,
 ):
     if illust:
@@ -367,7 +366,7 @@ async def answer_query_repost(
             repost_dict.update(
                 {
                     "post_id": reposted[0].id,
-                    "post_date": reposted[0].date.astimezone(tz.utc),
+                    "post_date": reposted[0].date.astimezone(UTC),
                 }
             )
             with Session.begin() as session:

@@ -10,8 +10,6 @@ size limit) is tested offline in test_twitter_sync.py.
 import os
 import re
 
-from typing import Optional
-
 import pytest
 
 from yaminui.api import twitter as tw
@@ -42,7 +40,7 @@ def _has_graphql_cookies() -> bool:
     )
 
 
-def _assert_valid_tweet(tweet: Optional[tw.Tweet], *, source_name: str) -> tw.Tweet:
+def _assert_valid_tweet(tweet: tw.Tweet | None, *, source_name: str) -> tw.Tweet:
     assert tweet is not None, f"{source_name} returned None for tweet {LIVE_TWEET_ID}"
     assert int(tweet.id) == LIVE_TWEET_ID
     assert tweet.url.startswith("http")
@@ -87,15 +85,15 @@ async def _fetch_all_sources(tweet_id: int = LIVE_TWEET_ID) -> dict[str, tw.Twee
 
 def _assert_clean_text(text: str, *, where: str) -> None:
     assert "t.co/" not in text, f"{where}: unexpanded t.co link in {text!r}"
-    assert (
-        "pic.x.com" not in text and "pic.twitter.com" not in text
-    ), f"{where}: media link left in {text!r}"
-    assert not re.search(
-        r"https?://(?:www\.|mobile\.)?x\.com", text
-    ), f"{where}: x.com link left in {text!r}"
-    assert not TWEET_LINK_WITH_QUERY_RE.search(
-        text
-    ), f"{where}: tracking query left in {text!r}"
+    assert "pic.x.com" not in text and "pic.twitter.com" not in text, (
+        f"{where}: media link left in {text!r}"
+    )
+    assert not re.search(r"https?://(?:www\.|mobile\.)?x\.com", text), (
+        f"{where}: x.com link left in {text!r}"
+    )
+    assert not TWEET_LINK_WITH_QUERY_RE.search(text), (
+        f"{where}: tracking query left in {text!r}"
+    )
     assert not YOUTUBE_SI_RE.search(text), f"{where}: youtube si= left in {text!r}"
 
 

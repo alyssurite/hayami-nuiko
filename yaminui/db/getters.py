@@ -1,7 +1,5 @@
 """Getters module"""
 
-from typing import Optional
-
 import structlog
 
 # async caching
@@ -60,7 +58,7 @@ async def check_channel(channel_id: int) -> bool:
         return bool(session.get(Channel, channel_id))
 
 
-async def get_artwork(art_id: int, art_type: int) -> Optional[ArtWork]:
+async def get_artwork(art_id: int, art_type: int) -> ArtWork | None:
     """Gets artwork if it is already in database.
 
     Args:
@@ -82,7 +80,7 @@ async def get_artwork(art_id: int, art_type: int) -> Optional[ArtWork]:
 async def get_other_links(
     art_id: int,
     art_type: int,
-    channel_id: int = None,
+    channel_id: int | None = None,
 ) -> list[str]:
     """Gets already posted instances of artwork.
 
@@ -94,10 +92,7 @@ async def get_other_links(
     Returns:
         list[str]: list of links to posts.
     """
-    if channel_id:
-        channel_filter = Post.channel_id == channel_id
-    else:
-        channel_filter = True
+    channel_filter = Post.channel_id == channel_id if channel_id else True
     with Session() as session:
         return [
             tg_post_link.format(**item)
@@ -120,12 +115,12 @@ async def get_other_links(
         ]
 
 
-async def get_user(user_id: int) -> Optional[User]:
+async def get_user(user_id: int) -> User | None:
     with Session() as session:
         return session.get(User, user_id)
 
 
-async def get_user_data(update: Update) -> Optional[UserData]:
+async def get_user_data(update: Update) -> UserData | None:
     """Get current user's current data.
 
     Args:
@@ -149,7 +144,7 @@ async def get_user_data(update: Update) -> Optional[UserData]:
         )
 
 
-async def get_user_channel(user_id: int) -> Optional[Channel]:
+async def get_user_channel(user_id: int) -> Channel | None:
     with Session() as session:
         if not (user := session.get(User, user_id)):
             log.warning("User #%d is not found.", user_id)
@@ -161,7 +156,7 @@ async def get_user_channel(user_id: int) -> Optional[Channel]:
         return channel
 
 
-async def get_channel_by_link(channel_link: str) -> Optional[Channel]:
+async def get_channel_by_link(channel_link: str) -> Channel | None:
     with Session.begin() as session:
         if channel_link.isnumeric():
             # it's an id: 1183548293
@@ -183,12 +178,12 @@ async def get_channel_by_link(channel_link: str) -> Optional[Channel]:
         return channel
 
 
-async def get_post(record_id: int) -> Optional[Post]:
+async def get_post(record_id: int) -> Post | None:
     with Session() as session:
         return session.get(Post, record_id)
 
 
-async def get_post_by_uix_post(channel_id: int, channel_post_id: int) -> Optional[Post]:
+async def get_post_by_uix_post(channel_id: int, channel_post_id: int) -> Post | None:
     with Session.begin() as session:
         if not (channel := session.get(Channel, channel_id)):
             log.error("Couldn't get post from unknown channel!")

@@ -15,7 +15,6 @@ What the real services send is checked by the live tests (test_twitter_links.py)
 """
 
 import json
-
 from types import SimpleNamespace
 
 import httpx

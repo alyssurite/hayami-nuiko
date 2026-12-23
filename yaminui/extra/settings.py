@@ -2,10 +2,8 @@
 
 import os
 import uuid
-
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 from pydantic import AnyUrl, BaseModel, Field, field_validator
 from pydantic_settings import (
@@ -37,22 +35,22 @@ class BotSettings(BaseSettings):
     ##### api #####
 
     # twitter [auth_token] (needed for gallery-dl's twitter API)
-    tw_token: Optional[str] = Field("")
+    tw_token: str | None = Field("")
 
     # twitter [ct0] (needed for gallery-dl's twitter API)
-    tw_cookie: Optional[str] = Field("")
+    tw_cookie: str | None = Field("")
 
     # twitter [username] (needed for gallery-dl's twitter API)
-    tw_user: Optional[str] = Field("")
+    tw_user: str | None = Field("")
 
     # twitter [password] (needed for gallery-dl's twitter API)
-    tw_pass: Optional[str] = Field("")
+    tw_pass: str | None = Field("")
 
     # pixiv access token (needed for pixiv API)
-    px_access: Optional[str] = Field("")
+    px_access: str | None = Field("")
 
     # pixiv refresh token (needed for pixiv API)
-    px_refresh: Optional[str] = Field("")
+    px_refresh: str | None = Field("")
 
     # special user
     user_id: int = Field(0)
@@ -68,7 +66,7 @@ class BotSettings(BaseSettings):
     ##### webhook #####
 
     # host name
-    hook_url: Optional[str] = Field("")
+    hook_url: str | None = Field("")
 
     # port
     port: int = Field(8443)
@@ -93,19 +91,19 @@ class BotSettings(BaseSettings):
     local_mode: bool = Field(False)
 
     # image resizer API to send requests to, if memory is limited
-    resizer_api: Optional[str] = Field("")
+    resizer_api: str | None = Field("")
 
     # logtail token
-    logtail_token: Optional[str] = Field("")
+    logtail_token: str | None = Field("")
 
     # google cloud logging
-    gd_log: Optional[str] = Field("")
+    gd_log: str | None = Field("")
 
     # google cloud media
-    gd_media: Optional[str] = Field("")
+    gd_media: str | None = Field("")
 
     # health check URL
-    health_check_url: Optional[AnyUrl] = Field(None)
+    health_check_url: AnyUrl | None = Field(None)
 
     @field_validator("health_check_url", mode="before")
     @classmethod

@@ -33,8 +33,8 @@ class AbstractStyle(ABC):
         user: int,
         username: str,
         link: str,
-        title: str = None,
-        desc: str = None,
+        title: str | None = None,
+        desc: str | None = None,
     ) -> str:
         pass
 
@@ -111,8 +111,8 @@ class PixivStyle(BaseStyle):
         user: int,
         username: str,
         link: str,
-        title: str = None,
-        desc: str = None,
+        title: str | None = None,
+        desc: str | None = None,
     ) -> str:
         match style:
             case PixivStyle.IMAGE_INFO_LINK:
@@ -161,8 +161,7 @@ class TwitterStyle(BaseStyle):
                 return f"\\[ `Image(s)` \\]\n\n[Author \\| @Username]({link})"
             case TwitterStyle.IMAGE_INFO_EMBED_LINK_DESC:
                 return (
-                    f"\\[ `Image(s)` \\]\n\n[Author \\| @Username]({link})"
-                    "\n\nDescription"
+                    f"\\[ `Image(s)` \\]\n\n[Author \\| @Username]({link})\n\nDescription"
                 )
             case _:
                 return "Unknown"
@@ -174,8 +173,8 @@ class TwitterStyle(BaseStyle):
         user: int,
         username: str,
         link: str,
-        title: str = None,
-        desc: str = None,
+        title: str | None = None,
+        desc: str | None = None,
     ) -> str:
         match style:
             case TwitterStyle.IMAGE_LINK_DESC:

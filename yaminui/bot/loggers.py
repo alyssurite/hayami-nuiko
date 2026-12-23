@@ -14,11 +14,11 @@ log = structlog.get_logger(__name__)
 def notify(
     update: Update,
     *,
-    command: str = None,
-    function: str = None,
-    art: dict[str, Any] = None,
-    toggle: tuple[str, bool] = None,
-    group_sender: dict[str, Any] = None,
+    command: str | None = None,
+    function: str | None = None,
+    art: dict[str, Any] | None = None,
+    toggle: tuple[str, bool] | None = None,
+    group_sender: dict[str, Any] | None = None,
 ) -> None:
     """Log that something hapened
 
@@ -52,7 +52,7 @@ def notify(
             art["type"],
             art["id"],
             art["media"],
-            art["title"] if art["title"] else "×",
+            art["title"] if art["title"] else "×",  # noqa: RUF001
             art["desc"],
             art["user_id"],
             art["username"],

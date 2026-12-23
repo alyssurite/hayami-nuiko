@@ -1,10 +1,9 @@
 """Senders module"""
 
 import logging
-
+from collections.abc import Callable
 from copy import deepcopy
 from html import escape as escape_html
-from typing import Callable, Optional
 
 import structlog
 
@@ -347,11 +346,11 @@ async def send_reply_post(
 async def send_post(
     context: ContextTypes.DEFAULT_TYPE,
     *,
-    parse_mode: str = None,
-    info: dict = None,
-    text: str = None,
+    parse_mode: str | None = None,
+    info: dict | None = None,
+    text: str | None = None,
     **kwargs,
-) -> Optional[Message]:
+) -> Message | None:
     """Send post to channel
 
     Args:
@@ -390,11 +389,11 @@ async def send_media(
     context: ContextTypes.DEFAULT_TYPE,
     info: dict,
     *,
-    order: list[int] = None,
-    style: int = None,
+    order: list[int] | None = None,
+    style: int | None = None,
     above: bool = False,
     **kwargs,
-) -> Optional[Message]:
+) -> Message | None:
     """Sends media as media group
 
     Args:
@@ -445,11 +444,8 @@ async def send_media(
     async for filename, file in download_media(info, full=False, order=order):
         idx += 1
         item_idx = order[idx] - 1 if order else idx
-        if (
-            info["type"] == LinkType.PIXIV
-            and info["media"] in ("illust", "manga")
-            or info["type"] == LinkType.TWITTER
-            and info["media"][item_idx] == "photo"
+        if (info["type"] == LinkType.PIXIV and info["media"] in ("illust", "manga")) or (
+            info["type"] == LinkType.TWITTER and info["media"][item_idx] == "photo"
         ):
             media.append(
                 InputMediaPhoto(
@@ -486,11 +482,11 @@ async def send_media_doc(
     context: ContextTypes.DEFAULT_TYPE,
     info: dict,
     *,
-    media_filter: list[str] = None,
+    media_filter: list[str] | None = None,
     channel_mode: bool = False,
-    order: list[int] = None,
+    order: list[int] | None = None,
     **kwargs,
-) -> Optional[Message]:
+) -> Message | None:
     """Send media as documents
 
     Args:
@@ -529,10 +525,9 @@ async def send_media_doc(
             filtered_info["media"] = tuple(filtered_media)
             filtered_info["links"] = tuple(filtered_links)
             filtered_info["sizes"] = tuple(filtered_sizes)
-        elif info["type"] == LinkType.PIXIV:
-            if info["media"] not in media_filter:
-                log.debug("Send Media Doc: Didn't pass media filter.")
-                return
+        elif info["type"] == LinkType.PIXIV and info["media"] not in media_filter:
+            log.debug("Send Media Doc: Didn't pass media filter.")
+            return
     log.debug("Send Media Doc: Passed media filter.")
     idx, documents = -1, []
     async for filename, file in download_media(filtered_info, order=order):
@@ -542,7 +537,8 @@ async def send_media_doc(
             if (
                 filtered_info["type"] == LinkType.PIXIV
                 and filtered_info["media"] in ("illust", "manga")
-                or filtered_info["type"] == LinkType.TWITTER
+            ) or (
+                filtered_info["type"] == LinkType.TWITTER
                 and filtered_info["media"][item_idx] == "photo"
             ):
                 documents.append(

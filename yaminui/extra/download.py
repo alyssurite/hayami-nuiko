@@ -2,8 +2,7 @@
 
 import re
 import tempfile
-
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
 
 # file extension check
 import magic
@@ -50,14 +49,14 @@ async def get_filename(link: str, media: bytes) -> str:
     ext = magic.from_buffer(media, mime=True).split("/")[1]
     if ext == "octet-stream":
         ext = "mp4"
-    return f'{reg["name"]}.{ext}'
+    return f"{reg['name']}.{ext}"
 
 
 async def get_links(
     info: dict,
     *,
     full: bool = True,
-    order: tuple[int] = None,
+    order: tuple[int] | None = None,
 ) -> tuple[str]:
     """Gets appropriate tuple of links for current info
 
@@ -83,8 +82,8 @@ async def download_media(
     info: dict,
     *,
     full: bool = True,
-    order: tuple[int] = None,
-) -> AsyncGenerator[tuple[str, tempfile._TemporaryFileWrapper], None]:
+    order: tuple[int] | None = None,
+) -> AsyncGenerator[tuple[str, tempfile._TemporaryFileWrapper]]:
     """Downloads files using art media dictionary depending on order list and
     yields downloaded content in full size or resized to current max size
 
@@ -111,10 +110,11 @@ async def download_media(
         with tempfile.TemporaryFile() as file:
             file.write(media.content)
             if not full and (
-                info["type"] == LinkType.PIXIV
-                and info["media"] in ("illust", "manga")
-                or info["type"] == LinkType.TWITTER
-                and info["media"][item_idx] == "photo"
+                (info["type"] == LinkType.PIXIV and info["media"] in ("illust", "manga"))
+                or (
+                    info["type"] == LinkType.TWITTER
+                    and info["media"][item_idx] == "photo"
+                )
             ):
                 try:
                     file.seek(0)

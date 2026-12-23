@@ -1,7 +1,5 @@
 """Pixiv module"""
 
-from typing import Optional
-
 # parse json
 import msgspec
 
@@ -118,7 +116,7 @@ async def get_pixiv_info(pixiv_id: int) -> ArtWorkMedia:
         return json_result.illust
 
 
-async def get_pixiv_links(pixiv_id: int) -> Optional[ArtWorkMedia]:
+async def get_pixiv_links(pixiv_id: int) -> ArtWorkMedia | None:
     """Gets pixiv illustration info with pixiv API by illustration id
 
     Args:

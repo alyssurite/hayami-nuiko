@@ -35,7 +35,7 @@ def display_top(
     for index, stat in enumerate(top_stats[:limit], 1):
         frame = stat.traceback[0]
         result.append(
-            f"#{index}: {frame.filename}:{frame.lineno}:" f" {stat.size / 1024:.1f} KiB"
+            f"#{index}: {frame.filename}:{frame.lineno}: {stat.size / 1024:.1f} KiB"
         )
         line = linecache.getline(frame.filename, frame.lineno).strip()
         if line:

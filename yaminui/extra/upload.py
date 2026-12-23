@@ -1,7 +1,6 @@
 """Upload module"""
 
 import asyncio
-
 from base64 import urlsafe_b64encode
 from pathlib import Path
 
@@ -152,7 +151,7 @@ async def upload(
 async def upload_media(
     info: dict,
     user: int = 0,
-    order: list[int] = None,
+    order: list[int] | None = None,
 ) -> None:
     """Uploads images to cloud
 

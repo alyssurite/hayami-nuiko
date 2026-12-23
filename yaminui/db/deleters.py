@@ -1,7 +1,6 @@
 """Database deleters"""
 
 import structlog
-
 from sqlalchemy import select
 
 # database session

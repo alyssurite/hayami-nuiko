@@ -1,7 +1,6 @@
 """Helpers module"""
 
 import logging
-
 from typing import Any
 
 # send requests
@@ -46,7 +45,7 @@ async def make_request(
     url: str,
     method: str = "POST",
     *,
-    headers: dict = None,
+    headers: dict | None = None,
     follow_redirects: bool = True,
     timeout: int = 10,
     **kwargs: Any,

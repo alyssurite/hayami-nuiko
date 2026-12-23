@@ -1,7 +1,5 @@
 """Switchers module"""
 
-from typing import Optional
-
 import structlog
 
 # telegram core bot api
@@ -39,7 +37,7 @@ async def toggler(update: Update, mode: str, field: str) -> None:
         await send_reply(update, f"*{mode}* mode is now *{states[state]}*\\.")
 
 
-async def parse_style_args(args: list[str]) -> Optional[int]:
+async def parse_style_args(args: list[str]) -> int | None:
     """Tries to parse first argument of args list.
 
     Args:
@@ -55,7 +53,9 @@ async def parse_style_args(args: list[str]) -> Optional[int]:
         return
 
 
-async def change_style(update: Update, style: BaseStyle, args: list[str] = None) -> None:
+async def change_style(
+    update: Update, style: BaseStyle, args: list[str] | None = None
+) -> None:
     """Changes specified style and sends message to chat.
 
     Args:
@@ -77,6 +77,5 @@ async def change_style(update: Update, style: BaseStyle, args: list[str] = None)
         new_style = await switch_style(user_id, style, arg)
     await send_reply(
         update,
-        f"*{style.name} style* has been changed to:\n\n"
-        f"{style.get_example(new_style)}",
+        f"*{style.name} style* has been changed to:\n\n{style.get_example(new_style)}",
     )

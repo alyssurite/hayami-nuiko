@@ -2,9 +2,7 @@
 
 import re
 import time
-
 from datetime import datetime
-from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 import structlog
@@ -93,7 +91,7 @@ async def check_if_owned(channel_id: int):
 async def channel_check(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
-) -> Optional[int]:
+) -> int | None:
     """Checks if channel is a valid choice
 
     Args:
@@ -217,7 +215,7 @@ async def channel_check(
     return ConversationHandler.END
 
 
-async def pixiv_save(update: Update, art: dict = None) -> None:
+async def pixiv_save(update: Update, art: dict | None = None) -> None:
     """Saves current art media data to user's last_info
 
     Args:
@@ -247,8 +245,7 @@ async def pixiv_save(update: Update, art: dict = None) -> None:
     # prompt user to choose illustrations
     await send_reply(
         update,
-        "Please, choose illustrations to download: "
-        f'\\[`1`\\-`{len(art["links"])}`\\]\\.',
+        f"Please, choose illustrations to download: \\[`1`\\-`{len(art['links'])}`\\]\\.",
     )
 
 
@@ -384,19 +381,18 @@ async def pixiv_post(
                         post_dict=post_dict,
                     )
             if data.reply:
-                if not is_twitter:
-                    if data.pixiv not in (
-                        PixivStyle.INFO_LINK,
-                        PixivStyle.INFO_EMBED_LINK,
-                    ):
-                        await send_media(
-                            context=context,
-                            info=art,
-                            order=ids,
-                            style=data.pixiv,
-                            chat_id=update.effective_chat.id,
-                            reply_to_message_id=update.effective_message.message_id,
-                        )
+                if not is_twitter and data.pixiv not in (
+                    PixivStyle.INFO_LINK,
+                    PixivStyle.INFO_EMBED_LINK,
+                ):
+                    await send_media(
+                        context=context,
+                        info=art,
+                        order=ids,
+                        style=data.pixiv,
+                        chat_id=update.effective_chat.id,
+                        reply_to_message_id=update.effective_message.message_id,
+                    )
                 await send_reply_post(
                     update,
                     "posted",
@@ -462,10 +458,7 @@ async def normalize_order(
     log.debug("Normalize Order: parsing.", text=text, count=count, max_amount=max_amount)
     for number in re.finditer(pixiv_number, text):
         n1 = int(number.group("n1"))
-        if n2 := number.group("n2"):
-            n2 = int(n2)
-        else:
-            n2 = n1
+        n2 = int(n2) if (n2 := number.group("n2")) else n1
         if n1 > n2:
             ids += reversed(range(n2, n1 + 1))
         else:

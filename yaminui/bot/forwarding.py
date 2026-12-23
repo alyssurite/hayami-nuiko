@@ -1,9 +1,7 @@
 """Forwarding/No forwarding functions module"""
 
 import asyncio
-
-# working with timezone
-from datetime import timezone as tz
+from datetime import UTC
 
 import structlog
 
@@ -65,7 +63,7 @@ log = structlog.get_logger(__name__)
 
 
 async def get_message_date(chat_id: int, message_id: int):
-    return (await pyro_app.get_messages(chat_id, message_id)).date.astimezone(tz.utc)
+    return (await pyro_app.get_messages(chat_id, message_id)).date.astimezone(UTC)
 
 
 async def media_group_sender(context: ContextTypes.DEFAULT_TYPE):
@@ -147,7 +145,7 @@ async def just_forwarding_group(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     data: UserData,
-    links: list[Link] = None,
+    links: list[Link] | None = None,
 ) -> None:
     notify(update, function="just_forwarding_group")
     job_queue = context.job_queue
